@@ -18,6 +18,12 @@ DEFAULT_TOKEN_HEADER = "X-Proxy-Token"
 ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 HOST_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]$")
 HEADER_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*$")
+# A CSP source is deliberately limited to HTTPS origins.  This keeps the
+# per-app allowlist useful without allowing paths, CSP keywords, or arbitrary
+# Caddyfile content to be injected from apps.toml.
+CSP_CONNECT_SRC_PATTERN = re.compile(
+    r"^https://(?:\*\.)?[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?$"
+)
 VALID_PROVIDERS = {"azure", "authentik", "none"}
 
 
@@ -109,6 +115,7 @@ def validate_app(app: Any, app_index: int, seen_ids: set[str], seen_hosts: set[s
 
     tokens = validate_tokens(app.get("tokens", []), app_index)
     trusted_ips = validate_trusted_ips(app.get("trusted_ips", []), app_index)
+    csp_connect_src = validate_csp_connect_src(app.get("csp_connect_src", []), app_index)
 
     return {
         "id": app_id,
@@ -123,6 +130,7 @@ def validate_app(app: Any, app_index: int, seen_ids: set[str], seen_hosts: set[s
         "token_header": token_header,
         "tokens": tokens,
         "trusted_ips": trusted_ips,
+        "csp_connect_src": csp_connect_src,
     }
 
 
@@ -192,6 +200,32 @@ def validate_trusted_ips(trusted_ips: Any, app_index: int) -> list[str]:
     return validated
 
 
+def validate_csp_connect_src(sources: Any, app_index: int) -> list[str]:
+    if sources is None:
+        return []
+    if not isinstance(sources, list):
+        raise ConfigError(f"apps[{app_index}].csp_connect_src must be an array")
+
+    seen_sources: set[str] = set()
+    validated: list[str] = []
+    for source_index, source in enumerate(sources):
+        if not isinstance(source, str) or not source.strip():
+            raise ConfigError(
+                f"apps[{app_index}].csp_connect_src[{source_index}] must be a non-empty string"
+            )
+        source = source.strip().lower()
+        if not CSP_CONNECT_SRC_PATTERN.fullmatch(source):
+            raise ConfigError(
+                f"apps[{app_index}].csp_connect_src[{source_index}] must be an HTTPS origin "
+                "(optionally with a leading *.)"
+            )
+        if source in seen_sources:
+            raise ConfigError(f"Duplicate csp_connect_src value for apps[{app_index}]: {source}")
+        seen_sources.add(source)
+        validated.append(source)
+    return validated
+
+
 def load_apps(config: dict[str, Any]) -> list[dict[str, Any]]:
     raw_apps = config.get("apps", [])
     if not isinstance(raw_apps, list):
@@ -244,7 +278,7 @@ def render_authorization_policies(apps: list[dict[str, Any]], provider: str) -> 
     return "".join(blocks)
 
 
-def render_csp(provider: str) -> str:
+def render_csp(provider: str, connect_sources: list[str] | None = None) -> str:
     base = (
         'default-src \'self\'; '
         'style-src \'self\' \'unsafe-inline\'; '
@@ -256,22 +290,25 @@ def render_csp(provider: str) -> str:
         'frame-ancestors \'self\'; '
     )
 
+    extra_connect_sources = "" if not connect_sources else " " + " ".join(connect_sources)
+
     if provider == "azure":
         csp = (
             f"{base}"
-            "connect-src 'self' wss: https://login.microsoftonline.com https://*.microsoftonline.com https://graph.microsoft.com; "
+            "connect-src 'self' wss: https://login.microsoftonline.com https://*.microsoftonline.com https://graph.microsoft.com"
+            f"{extra_connect_sources}; "
             "form-action 'self' https://login.microsoftonline.com"
         )
     elif provider == "authentik":
         csp = (
             f"{base}"
-            "connect-src 'self' wss: {$AUTH_DOMAIN}; "
+            f"connect-src 'self' wss: {{$AUTH_DOMAIN}}{extra_connect_sources}; "
             "form-action 'self' {$AUTH_DOMAIN}"
         )
     else:
         csp = (
             f"{base}"
-            "connect-src 'self' wss:; "
+            f"connect-src 'self' wss:{extra_connect_sources}; "
             "form-action 'self'"
         )
 
@@ -296,6 +333,7 @@ def render_app_sites(apps: list[dict[str, Any]], provider: str) -> str:
     blocks: list[str] = []
     for app in apps:
         app_extra = load_app_extra(app["id"], script_dir)
+        csp = render_csp(provider, app["csp_connect_src"])
 
         if app["public"]:
             blocks.append(
@@ -303,6 +341,8 @@ def render_app_sites(apps: list[dict[str, Any]], provider: str) -> str:
 
 {app['host']} {{
   import security_baseline
+
+{csp}
 {app_extra}
 
   reverse_proxy {app['upstream']}
@@ -311,7 +351,6 @@ def render_app_sites(apps: list[dict[str, Any]], provider: str) -> str:
             continue
 
         if provider == "none":
-            csp = render_csp(provider)
             trusted_ip_matcher = ""
             trusted_ip_handle = ""
             token_matchers: list[str] = []
@@ -420,6 +459,8 @@ def render_app_sites(apps: list[dict[str, Any]], provider: str) -> str:
 
 {app['host']} {{
   import security_baseline
+
+{csp}
 
   @centralAuth path /proxy/auth*
 {trusted_ip_matcher}

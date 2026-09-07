@@ -46,6 +46,25 @@
   }
 
   import extra/global.caddy
+}
+
+import snippets/security_baseline.caddy
+import snippets/ui_assets.caddy
+
+{$AUTH_DOMAIN} {
+  import security_baseline
+  import ui_assets
 
 {{CSP_HEADER}}
+
+  @proxyauth path /proxy/auth* /proxy/portal* /proxy/logout*
+  route @proxyauth {
+    authenticate with sso_portal
+  }
+
+  # Root -> Portal (mit Session) bzw. Login (ohne Session, via authenticate)
+  @siteRoot path /
+  redir @siteRoot /proxy/auth/portal temporary
 }
+
+{{APP_SITE_BLOCKS}}

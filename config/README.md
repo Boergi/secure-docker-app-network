@@ -39,6 +39,27 @@ usually means SSHing into the server and running `gatectl ...` there. After
 server-side config changes, run `gatectl apply` to reload Caddy with the
 new config.
 
+## Per-App External Connections (CSP)
+
+Browsers block JavaScript `fetch` requests to third-party services unless the
+app's Content Security Policy explicitly allows the service. Add HTTPS origins to
+an app's `csp_connect_src` list; this is scoped to that host and does not grant the
+same access to the other apps.
+
+For OpenStreetMap tiles, use the wildcard because Leaflet can request from the
+`a`, `b`, or `c` tile hosts:
+
+```toml
+[[apps]]
+id = "map"
+# ... the usual app settings ...
+csp_connect_src = ["https://*.tile.openstreetmap.org"]
+```
+
+Then run `gatectl apply`. Only HTTPS origins (optionally with a leading `*.`)
+are accepted. Tile URLs fetched by a service worker are governed by
+`connect-src`, even though the response is an image.
+
 ## Updating an Existing Installation
 
 When pulling new changes from Git, use the update script to ensure everything is

@@ -25,6 +25,9 @@ DEFAULT_TOKEN_HEADER = "X-Proxy-Token"
 ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 HOST_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]$")
 HEADER_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*$")
+CSP_CONNECT_SRC_PATTERN = re.compile(
+    r"^https://(?:\*\.)?[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::[0-9]{1,5})?$"
+)
 PLUGIN_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9./_-]+(@[a-zA-Z0-9.]+)?$")
 DETAILED_HELP = """Commands:
   init                         Create an empty config/apps.toml.
@@ -281,6 +284,7 @@ def normalize_app(raw_app: dict[str, Any], index: int) -> dict[str, Any]:
     token_header = validate_token_header(raw_app.get("token_header", DEFAULT_TOKEN_HEADER), index)
     tokens = normalize_tokens(raw_app.get("tokens", []), index)
     trusted_ips = normalize_trusted_ips(raw_app.get("trusted_ips", []), index)
+    csp_connect_src = normalize_csp_connect_src(raw_app.get("csp_connect_src", []), index)
 
     return {
         "id": app_id,
@@ -295,6 +299,7 @@ def normalize_app(raw_app: dict[str, Any], index: int) -> dict[str, Any]:
         "token_header": token_header,
         "tokens": tokens,
         "trusted_ips": trusted_ips,
+        "csp_connect_src": csp_connect_src,
     }
 
 
@@ -394,6 +399,34 @@ def normalize_trusted_ips(trusted_ips: Any, index: int) -> list[str]:
     return normalized
 
 
+def validate_csp_connect_source(value: Any, index: int | str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise AppConfigError(f"{app_context(index)}.csp_connect_src must be a non-empty string")
+    value = value.strip().lower()
+    if not CSP_CONNECT_SRC_PATTERN.fullmatch(value):
+        raise AppConfigError(
+            f"{app_context(index)}.csp_connect_src must be an HTTPS origin (optionally with a leading *.)"
+        )
+    return value
+
+
+def normalize_csp_connect_src(sources: Any, index: int) -> list[str]:
+    if sources is None:
+        return []
+    if not isinstance(sources, list):
+        raise AppConfigError(f"apps[{index}].csp_connect_src must be an array")
+
+    seen_sources: set[str] = set()
+    normalized: list[str] = []
+    for source_index, source in enumerate(sources):
+        value = validate_csp_connect_source(source, f"apps[{index}].csp_connect_src[{source_index}]")
+        if value in seen_sources:
+            raise AppConfigError(f"Duplicate csp_connect_src value for apps[{index}]: {value}")
+        seen_sources.add(value)
+        normalized.append(value)
+    return normalized
+
+
 def validate_unique(apps: list[dict[str, Any]]) -> None:
     ids: set[str] = set()
     hosts: set[str] = set()
@@ -434,6 +467,11 @@ def render_apps(apps: list[dict[str, Any]]) -> str:
             lines.append("trusted_ips = [")
             for trusted_ip in app["trusted_ips"]:
                 lines.append(f"  {quote(trusted_ip)},")
+            lines.append("]")
+        if app["csp_connect_src"]:
+            lines.append("csp_connect_src = [")
+            for source in app["csp_connect_src"]:
+                lines.append(f"  {quote(source)},")
             lines.append("]")
         for token in app["tokens"]:
             lines.extend(
