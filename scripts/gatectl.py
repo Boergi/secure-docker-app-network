@@ -39,6 +39,7 @@ DETAILED_HELP = """Commands:
   public enable|disable|list   Toggle or inspect no-auth public access for an app.
   token add|list|remove        Manage named X-Proxy-Token style app access tokens.
   trusted-ip add|list|remove   Manage IP/CIDR bypasses for an app.
+  csp-connect add|list|remove  Manage per-app HTTPS fetch allowlist entries.
   plugin add|list|remove       Manage additional Caddy plugins (xcaddy --with flags).
   plugin config                Open caddy/extra/global.caddy in $EDITOR for global plugin config.
   app <id> config              Open per-app Caddy extra directives in $EDITOR.
@@ -60,6 +61,7 @@ Examples:
   gatectl public enable myapp
   gatectl token add myapp "CI deploy"
   gatectl trusted-ip add myapp 203.0.113.10
+  gatectl csp-connect add myapp https://api.example.com
   gatectl apply
 """
 
@@ -174,6 +176,20 @@ def parse_args() -> argparse.Namespace:
     trusted_ip_remove = trusted_ip_commands.add_parser("remove", help="Remove a trusted IP/CIDR from an app")
     trusted_ip_remove.add_argument("id")
     trusted_ip_remove.add_argument("ip")
+
+    csp_connect = subcommands.add_parser("csp-connect", help="Manage per-app CSP connect-src allowlist")
+    csp_connect_commands = csp_connect.add_subparsers(dest="csp_connect_command", required=True)
+
+    csp_connect_list = csp_connect_commands.add_parser("list", help="List allowed HTTPS fetch origins for an app")
+    csp_connect_list.add_argument("id")
+
+    csp_connect_add = csp_connect_commands.add_parser("add", help="Allow an HTTPS origin for an app")
+    csp_connect_add.add_argument("id")
+    csp_connect_add.add_argument("origin", help="HTTPS origin, optionally with a leading *.")
+
+    csp_connect_remove = csp_connect_commands.add_parser("remove", help="Remove an allowed HTTPS origin from an app")
+    csp_connect_remove.add_argument("id")
+    csp_connect_remove.add_argument("origin")
 
     completion = subcommands.add_parser("completion", help="Print shell completion script")
     completion.add_argument("shell", choices=("bash", "zsh"), help="Shell to generate completion for")
@@ -550,6 +566,17 @@ def print_trusted_ips(app: dict[str, Any]) -> None:
         print(trusted_ip)
 
 
+def print_csp_connect_sources(app: dict[str, Any]) -> None:
+    print(f"App: {app['id']}")
+    if not app["csp_connect_src"]:
+        print("No external fetch origins configured")
+        return
+
+    print("CSP_CONNECT_SRC")
+    for source in app["csp_connect_src"]:
+        print(source)
+
+
 def print_public(app: dict[str, Any]) -> None:
     state = "public" if app["public"] else "protected"
     print(f"App: {app['id']}")
@@ -655,7 +682,7 @@ _gatectl() {
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-  local commands="init apply help list add enable disable remove public token trusted-ip plugin app completion install"
+  local commands="init apply help list add enable disable remove public token trusted-ip csp-connect plugin app completion install"
   local global_options="--help --config --no-generate"
 
   case "$prev" in
@@ -702,6 +729,13 @@ _gatectl() {
       fi
       ;;
     trusted-ip)
+      if [[ $COMP_CWORD -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "add list remove" -- "$cur") )
+      elif [[ $COMP_CWORD -eq 3 ]]; then
+        COMPREPLY=( $(compgen -W "$(_gatectl_app_ids)" -- "$cur") )
+      fi
+      ;;
+    csp-connect)
       if [[ $COMP_CWORD -eq 2 ]]; then
         COMPREPLY=( $(compgen -W "add list remove" -- "$cur") )
       elif [[ $COMP_CWORD -eq 3 ]]; then
@@ -759,6 +793,7 @@ _gatectl() {
     'public:Manage public access'
     'token:Manage access tokens'
     'trusted-ip:Manage trusted IP bypasses'
+    'csp-connect:Manage per-app external fetch origins'
     'plugin:Manage Caddy plugins'
     'app:Manage per-app Caddy extra directives'
     'completion:Print shell completion'
@@ -797,6 +832,13 @@ _gatectl() {
       fi
       ;;
     trusted-ip)
+      if (( CURRENT == 3 )); then
+        compadd -- add list remove
+      elif (( CURRENT == 4 )); then
+        _gatectl_app_ids
+      fi
+      ;;
+    csp-connect)
       if (( CURRENT == 3 )); then
         compadd -- add list remove
       elif (( CURRENT == 4 )); then
@@ -949,6 +991,22 @@ def remove_trusted_ip(app: dict[str, Any], trusted_ip: str) -> str:
     if value not in app["trusted_ips"]:
         raise AppConfigError(f"Trusted IP not found for app {app['id']}: {value}")
     app["trusted_ips"] = [existing_ip for existing_ip in app["trusted_ips"] if existing_ip != value]
+    return value
+
+
+def add_csp_connect_source(app: dict[str, Any], source: str) -> str:
+    value = validate_csp_connect_source(source, app["id"])
+    if value in app["csp_connect_src"]:
+        raise AppConfigError(f"External fetch origin already exists for app {app['id']}: {value}")
+    app["csp_connect_src"].append(value)
+    return value
+
+
+def remove_csp_connect_source(app: dict[str, Any], source: str) -> str:
+    value = validate_csp_connect_source(source, app["id"])
+    if value not in app["csp_connect_src"]:
+        raise AppConfigError(f"External fetch origin not found for app {app['id']}: {value}")
+    app["csp_connect_src"] = [existing_source for existing_source in app["csp_connect_src"] if existing_source != value]
     return value
 
 
@@ -1205,6 +1263,19 @@ def main() -> int:
                 action = f"Removed trusted IP '{trusted_ip}' from app: {args.id}"
             else:
                 raise AppConfigError(f"Unsupported trusted-ip command: {args.trusted_ip_command}")
+        elif args.command == "csp-connect":
+            app = find_app(apps, args.id)
+            if args.csp_connect_command == "list":
+                print_csp_connect_sources(app)
+                return 0
+            if args.csp_connect_command == "add":
+                source = add_csp_connect_source(app, args.origin)
+                action = f"Allowed external fetch origin '{source}' for app: {args.id}"
+            elif args.csp_connect_command == "remove":
+                source = remove_csp_connect_source(app, args.origin)
+                action = f"Removed external fetch origin '{source}' from app: {args.id}"
+            else:
+                raise AppConfigError(f"Unsupported csp-connect command: {args.csp_connect_command}")
         elif args.command == "enable":
             app = find_app(apps, args.id)
             app["enabled"] = True

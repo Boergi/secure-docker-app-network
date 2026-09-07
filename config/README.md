@@ -27,6 +27,9 @@ Use `gatectl` for routine changes:
 ./scripts/gatectl trusted-ip add myapp 203.0.113.10
 ./scripts/gatectl trusted-ip list myapp
 ./scripts/gatectl trusted-ip remove myapp 203.0.113.10
+./scripts/gatectl csp-connect add myapp https://api.example.com
+./scripts/gatectl csp-connect list myapp
+./scripts/gatectl csp-connect remove myapp https://api.example.com
 ./scripts/gatectl apply
 ./scripts/deploy.sh
 ```
